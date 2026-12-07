@@ -6,7 +6,7 @@ import PackageDescription
 let package = Package(
   name: "mew-wallet-ios-networking",
   platforms: [
-    .iOS(.v14),
+    .iOS(.v16),
     .macOS(.v14)
   ],
   products: [
