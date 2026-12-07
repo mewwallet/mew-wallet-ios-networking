@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  EchoREST.swift
+//
 //
 //  Created by Mikhail Nikanorov on 3/6/24.
 //
@@ -10,10 +10,10 @@ import mew_wallet_ios_networking
 
 enum EchoREST: APINetworkPath {
   var isSocket: Bool { false }
-  
+
   case getRequest
   case postRequest
-  
+
   var method: RESTRequestModel.Method {
     switch self {
     case .getRequest:
@@ -22,7 +22,7 @@ enum EchoREST: APINetworkPath {
       return .post
     }
   }
-  
+
   var path: String {
     switch self {
     case .getRequest:
@@ -31,11 +31,11 @@ enum EchoREST: APINetworkPath {
       return "post"
     }
   }
-  
+
   var query: [URLQueryItem]? {
     return nil
   }
-  
+
   func body<API>(_ configuration: NetworkProvider<API>.Configuration) throws -> Data? {
     switch self {
     case .getRequest:
@@ -44,7 +44,7 @@ enum EchoREST: APINetworkPath {
       return try configuration.bodyTransformer.map(EchoBody())
     }
   }
-  
+
   var mapper: NetworkResponseMapper? {
     switch self {
     case .getRequest:
@@ -53,25 +53,25 @@ enum EchoREST: APINetworkPath {
       return JSONMapper<EchoResponse, Never>()
     }
   }
-  
-  func task<API, R>(_ configuration: NetworkProvider<API>.Configuration, provider: any GenericNetworkProvider) throws -> APITask<R> where API : APINetworkPath {
+
+  func task<API: APINetworkPath, R>(_ configuration: NetworkProvider<API>.Configuration, provider: any GenericNetworkProvider) throws -> APITask<R> {
     guard let baseURL = configuration.baseURL else { throw APINetworkPathError.badConfiguration }
     let networkClient = RESTClient(session: .shared)
 
-    let request = RESTRequestModel(baseURL: baseURL,
-                                   networkPath: self,
-                                   method: self.method,
-                                   headers: configuration.headers,
-                                   body: try self.body(configuration))
-    
+    let request = try RESTRequestModel(baseURL: baseURL,
+                                       networkPath: self,
+                                       method: method,
+                                       headers: configuration.headers,
+                                       body: body(configuration))
+
     var config = NetworkRequestConfig(request: .rest(request),
                                       client: networkClient)
 
     // Mapping
-    if let mapper = self.mapper {
+    if let mapper {
       config = config.mapping(.custom(mapper))
     }
-    return APITask<R>(path: self, provider: provider) {[config = config] in
+    return APITask<R>(path: self, provider: provider) { [config = config] in
       do {
         let result: Result<R, NetworkTask.TypedError<String>> = await NetworkTask.runResult(config: config)
         return try result.get()
@@ -85,15 +85,15 @@ enum EchoREST: APINetworkPath {
       }
     }
   }
-  
-  func task<API, R>(_ configuration: NetworkProvider<API>.Configuration, socketClient: SocketNetworkClient, provider: any GenericNetworkProvider) throws -> mew_wallet_ios_networking.APITask<R> where API : APINetworkPath {
+
+  func task<API: APINetworkPath, R>(_ configuration: NetworkProvider<API>.Configuration, socketClient: SocketNetworkClient, provider: any GenericNetworkProvider) throws -> mew_wallet_ios_networking.APITask<R> {
     throw APINetworkPathError.notImplemented
   }
-  
-  func taskDrySubscriptionResult<R>(from subscriptionId: String?, provider: any GenericNetworkProvider) throws -> APITask<R> where R : Sendable {
+
+  func taskDrySubscriptionResult<R: Sendable>(from subscriptionId: String?, provider: any GenericNetworkProvider) throws -> APITask<R> {
     throw APINetworkPathError.notImplemented
   }
-  
+
   func taskSubscriptionId<R>(result: R) throws -> String? {
     throw APINetworkPathError.notImplemented
   }

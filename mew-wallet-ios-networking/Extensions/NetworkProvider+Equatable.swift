@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  NetworkProvider+Equatable.swift
+//
 //
 //  Created by Mikhail Nikanorov on 12/12/22.
 //

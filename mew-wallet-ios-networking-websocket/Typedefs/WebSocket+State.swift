@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  WebSocket+State.swift
+//
 //
 //  Created by Mikhail Nikanorov on 3/5/24.
 //

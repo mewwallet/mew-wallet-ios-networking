@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  NetworkResponseConverter.swift
+//
 //
 //  Created by Mikhail Nikanorov on 9/7/22.
 //

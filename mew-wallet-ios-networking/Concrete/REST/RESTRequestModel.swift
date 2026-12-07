@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  RESTRequestModel.swift
+//
 //
 //  Created by Mikhail Nikanorov on 9/6/22.
 //
@@ -20,7 +20,7 @@ public struct RESTRequestModel: NetworkRequestModel {
       case .custom(let method):   return method
       }
     }
-    
+
     public init(rawValue: String) {
       switch rawValue {
       case "GET":                 self = .get
@@ -31,7 +31,7 @@ public struct RESTRequestModel: NetworkRequestModel {
       default:                    self = .custom(rawValue)
       }
     }
-    
+
     case get
     case post
     case put
@@ -39,52 +39,53 @@ public struct RESTRequestModel: NetworkRequestModel {
     case delete
     case custom(String)
   }
-  
+
   // MARK: - Public
-  
+
   public var baseURL: URL?
   public var networkPath: NetworkPath?
   public var method: Method = .get
   public var headers: Headers?
   public var body: Data?
-  
+
   // MARK: - Modifiers
-  
-  public func baseURL(_ url :URL?) -> Self {
+
+  public func baseURL(_ url: URL?) -> Self {
     var `self` = self
     `self`.baseURL = url
     return `self`
   }
-  
+
   public func networkPath(path: NetworkPath) -> Self {
     var `self` = self
     `self`.networkPath = path
     return `self`
   }
-  
+
   public func method(_ method: Method) -> Self {
     var `self` = self
-    `self`.self.method = method
+    `self`.method = method
     return `self`
   }
-  
+
   public func body(_ body: Data?) -> Self {
     var `self` = self
-    `self`.self.body = body
+    `self`.body = body
     return `self`
   }
-  
+
   public func headers(_ headers: Headers?) -> Self {
     var `self` = self
-    `self`.self.headers = headers
+    `self`.headers = headers
     return `self`
   }
-  
+
   public init(baseURL: URL? = nil,
               networkPath: NetworkPath? = nil,
               method: Method = .get,
               headers: Headers? = nil,
-              body: Data? = nil) {
+              body: Data? = nil)
+  {
     self.baseURL = baseURL
     self.networkPath = networkPath
     self.method = method

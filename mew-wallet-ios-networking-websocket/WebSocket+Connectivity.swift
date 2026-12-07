@@ -1,15 +1,15 @@
 //
-//  File.swift
-//  
+//  WebSocket+Connectivity.swift
+//
 //
 //  Created by Mikhail Nikanorov on 2/22/24.
 //
 
 import Foundation
-import Network
-import os
 import mew_wallet_ios_extensions
 import mew_wallet_ios_logger
+import Network
+import os
 
 extension MW.WebSocket.Connectivity {
   enum Error: Swift.Error {
@@ -28,290 +28,201 @@ extension MW.WebSocket.Connectivity {
 }
 
 extension MW.WebSocket {
-  /// The WebSocket.Connectivity class is an extension of the WebSocket class, focusing on the management of WebSocket connection states and monitoring network connectivity changes. It is built to be thread-safe and utilizes Apple's Network framework (NWConnection) for network tasks.
+  /// Waits until a WebSocket endpoint is reachable.
+  ///
+  /// `waitForConnectivity()` probes the endpoint with a connection that skips the WebSocket handshake. When the endpoint
+  /// is not reachable, it probes again after `reconnectDelay` until it is, or fails at once when the delay is `nil`.
   public final class Connectivity: Sendable {
-    private let _state = ThreadSafe<State>(.idle)
-    /// A read-only property that returns the current state of the WebSocket connectivity, encapsulated within a ThreadSafe wrapper for thread safety.
-    var state: State {
-      return _state.value
+    /// Everything that changes, guarded by one lock.
+    private struct Status {
+      var state: State = .idle
+      var continuation: CheckedContinuation<Void, any Swift.Error>?
+      var probe: NWConnection?
+      /// Increased for every probe, so callbacks of an older probe are ignored.
+      var generation = 0
+      var retry: DispatchWorkItem?
     }
-    
-    /// The WebSocket configuration
+
+    private let status = ThreadSafe(Status())
+
+    /// Whether a `waitForConnectivity()` call is in progress.
+    var state: State {
+      status.value.state
+    }
+
     private let configuration: MW.WebSocket.Configuration
-    
-    /// A ThreadSafe wrapper around an optional NWConnection, used to monitor the WebSocket connection.
-    private let monitor = ThreadSafe<NWConnection?>(nil)
-    private let pinner: MW.WebSocket.TLSPinner?
-    /// A DispatchQueue used for executing network monitoring tasks.
-    private let monitorQueue: DispatchQueue = .init(label: "mew-wallet-ios-networking-websocket.connectivity", qos: .utility)
-    
-    /// A ThreadSafe wrapper around an optional CheckedContinuation, used for asynchronous waiting.
-    private let continuation = ThreadSafe<CheckedContinuation<Void, any Swift.Error>?>(nil)
-    /// A ThreadSafe wrapper around an optional Task, used to handle delay before retrying a connection.
-    private let delayTask = ThreadSafe<Task<Void, Never>?>(nil)
-    
-    /// The Endpoing of the WebSocket connection to monitor.
     private let endpoint: NWEndpoint
-    /// `NWParameters` used for the WebSocket connection, depending on whether the connection is secure (wss) or not (ws).
     private let parameters: NWParameters
-    
-    /// A convenience initializer that sets up the `WebSocket.Connectivity` connection with optional headers and a delay.
+    private let queue = DispatchQueue(label: "mew-wallet-ios-networking-websocket.connectivity", qos: .utility)
+
+    /// Sets up connectivity checks for `url`, adding `headers` to the WebSocket options.
     /// - Parameters:
     ///   - url: The URL of the WebSocket connection to monitor.
     ///   - headers: Extra headers for connection
-    ///   - options: `WebSocket` protocol options
+    ///   - options: `WebSocket` protocol options; new ones are created when `nil`
     ///   - configuration: `WebSocket.Configuration` with connection settings
     public convenience init(url: URL, headers: [(name: String, value: String)], options: NWProtocolWebSocket.Options? = nil, configuration: MW.WebSocket.Configuration = .default) throws {
-      // Options
-      let options = NWProtocolWebSocket.Options()
+      let options = options ?? NWProtocolWebSocket.Options()
       if !headers.isEmpty {
         options.setAdditionalHeaders(headers)
       }
-      
-      try self.init(
-        url: url,
-        options: [options],
-        configuration: configuration
-      )
+      try self.init(url: url, options: [options], configuration: configuration)
     }
-    
-    /// A convenience initializer that sets up the `WebSocket.Connectivity` connection with the specified URL, parameters, and an optional delay.
+
+    /// Sets up connectivity checks for `url`.
     /// - Parameters:
     ///   - url: The URL of the WebSocket connection to monitor.
-    ///   - options: `WebSocket` protocol options
+    ///   - options: TLS, TCP, and `WebSocket` protocol options to use instead of new ones
     ///   - configuration: `WebSocket.Configuration` with connection settings
     public convenience init(url: URL, options: [NWProtocolOptions] = [], configuration: MW.WebSocket.Configuration = .default) throws {
       try self.init(endpoint: .url(url), options: options, configuration: configuration)
     }
-    
-    /// The primary initializer that configures the `WebSocket.Connectivity` with the specified URL, parameters, and an optional delay.
+
+    /// Sets up connectivity checks for `endpoint`.
     /// - Parameters:
     ///   - endpoint: The `NWEndpoint` of the WebSocket connection to monitor.
-    ///   - options: `WebSocket` protocol options
+    ///   - options: TLS, TCP, and `WebSocket` protocol options to use instead of new ones
     ///   - configuration: `WebSocket.Configuration` with connection settings
     public init(endpoint: NWEndpoint, options: [NWProtocolOptions] = [], configuration: MW.WebSocket.Configuration = .default) throws {
-      // TLS Protocol
-      var protocolTLSOptions = (options.first(where: { $0 is NWProtocolTLS.Options }) as? NWProtocolTLS.Options)
-      switch configuration.tls {
-      case .disabled:
-        // We have nothing to do here, just use what we have
-        self.pinner = nil
-      case .unpinned:
-        // Make sure we have options
-        protocolTLSOptions = protocolTLSOptions ?? NWProtocolTLS.Options()
-        self.pinner = nil
-      case .pinned(let domain, let allowSelfSigned):
-        
-        // Make sure we have options and pinning is enabled
-        protocolTLSOptions = protocolTLSOptions ?? NWProtocolTLS.Options()
-        self.pinner = TLSPinner(domain: domain, allowSelfSigned: allowSelfSigned, endpoint: endpoint, options: protocolTLSOptions!, queue: self.monitorQueue)
-      }
-      
-      // TCP Protocol
-      let protocolTCPOptions = (options.first(where: { $0 is NWProtocolTCP.Options }) as? NWProtocolTCP.Options) ?? NWProtocolTCP.Options()
-      protocolTCPOptions.connectionTimeout = 5
-      protocolTCPOptions.persistTimeout = 5
-      
-      // WebSocket Protocol
-      let protocolWebSocketOptions = (options.first(where: { $0 is NWProtocolWebSocket.Options }) as? NWProtocolWebSocket.Options) ?? NWProtocolWebSocket.Options()
-      protocolWebSocketOptions.skipHandshake = true
-      protocolWebSocketOptions.autoReplyPing = configuration.autoReplyPing
-
-      // Prepare NWParameters
-      let parametersWebSocket = NWParameters(tls: protocolTLSOptions, tcp: protocolTCPOptions)
-      
-      // Add WebSocket to NWParameters
-      parametersWebSocket.defaultProtocolStack.applicationProtocols.insert(protocolWebSocketOptions, at: 0)
-      
-      // Prepare NWParameters
-      let parameters = NWParameters(tls: protocolTLSOptions, tcp: protocolTCPOptions)
-      
-      // Add WebSocket to NWParameters
-      parameters.defaultProtocolStack.applicationProtocols.insert(protocolWebSocketOptions, at: 0)
-      
       self.configuration = configuration
-      
       self.endpoint = endpoint
-      self.parameters = parameters
+      parameters = MW.WebSocket.makeParameters(endpoint: endpoint, options: options, configuration: configuration, skipHandshake: true)
       Logger.trace(.connectivity, "Initialized", metadata: [
         "endpoint": "\(endpoint)",
-        "parameters": "\(parameters)",
-        "configuration": "\(configuration)"
+        "configuration": "\(configuration)",
       ])
     }
-    
-    /// Ensures that the connection is cancelled, any ongoing tasks are stopped, and resources are properly released upon deinitialization.
-    deinit {
-      Logger.trace(.connectivity, "Deinit", metadata: [
-        "endpoint": "\(endpoint)",
-        "parameters": "\(parameters)",
-        "configuration": "\(configuration)"
-      ])
-      self.continuation.value?.resume(throwing: Error.cancelled)
-      self.delayTask.value?.cancel()
-      self.monitor.value?.cancel()
-    }
-    
-    /// Asynchronously waits for the WebSocket connection to become available. Throws an error if the waiting is cancelled or if an invalid state occurs.
-    /// Throws:
-    /// - `Error.cancelled`: If the waiting operation is cancelled before the connection is established.
-    /// - `Error.failed`: If delay is nil and endpoint is not reachable
-    /// - `Error.invalid`: If the method is called more than once without a successful connection establishment or if an invalid state is detected.
-    public func waitForConnectivity() async throws {
-      Logger.debug(.connectivity, "Waits for connectivity", metadata: [
-        "endpoint": "\(endpoint)"
-      ])
-      try await withCheckedThrowingContinuation {[weak self] (continuation: CheckedContinuation<Void, any Swift.Error>) in
-        guard let self else {
-          continuation.resume(throwing: Error.cancelled)
-          return
-        }
-        
-        let success = self.continuation.write { stored in
-          guard stored == nil else { return false }
-          stored = continuation
-          return true
-        }
-        
-        guard success else {
-          continuation.resume(throwing: Error.invalid)
-          return
-        }
 
-        self.run()
-      }
-      
-      Logger.debug(.connectivity, "Connectivity reached", metadata: [
-        "endpoint": "\(endpoint)"
-      ])
-    }
-    
-    /// Cancels the current connection attempt and any ongoing delay tasks.
-    public func cancel() {
-      Logger.debug(.connectivity, "Cancelled", metadata: [
-        "endpoint": "\(endpoint)"
-      ])
-      self.stop(with: .failure(MW.WebSocket.Connectivity.Error.cancelled))
-    }
-    
-    // MARK: - State Handler
-    
-    /// Handles changes in the network connection state, managing retries and cancellation based on the current state and configured delay.
-    /// - Parameter state: The new state of the connection, as reported by NWConnection.
-    private func stateChanged(_ state: NWConnection.State) {
-      Logger.debug(.connectivity, "State changed", metadata: [
-        "endpoint": "\(endpoint)",
-        "state": "\(state)"
-      ])
-      guard self.continuation.value != nil else {
-        self.stop(with: nil)
-        return
-      }
-      
-      switch state {
-      case .cancelled:
-        self.stop(with: .failure(Connectivity.Error.cancelled))
-      case .waiting(let error):
-        switch error {
-        case .tls:
-          self.stop(with: .failure(.tls))
-        default:
-          break
+    deinit {
+      // Nobody can call `cancel()` any more, so a waiting caller must not hang.
+      let (continuation, probe, retry) = status.write { status in
+        defer {
+          status.continuation = nil
+          status.probe = nil
+          status.retry = nil
         }
-        guard let delay = self.configuration.reconnectDelay else {
-          self.stop(with: .failure(Connectivity.Error.failed))
-          return
-        }
-        self.delayTask.write { task in
-          task = Task {[weak self] in
-            guard let self else { return }
-            do {
-              try await Task.sleep(nanoseconds: delay)
-              try Task.checkCancellation()
-              self.restartMonitor()
-            } catch { }
+        return (status.continuation, status.probe, status.retry)
+      }
+      retry?.cancel()
+      probe?.cancel()
+      continuation?.resume(throwing: Error.cancelled)
+    }
+
+    /// Waits until the endpoint is reachable.
+    ///
+    /// Throws:
+    /// - `Error.cancelled`: `cancel()` was called, or the calling task was cancelled.
+    /// - `Error.failed`: the endpoint is not reachable and `reconnectDelay` is `nil`.
+    /// - `Error.tls`: the TLS handshake failed, which another attempt would not fix.
+    /// - `Error.invalid`: another call is already waiting.
+    public func waitForConnectivity() async throws {
+      Logger.debug(.connectivity, "Waits for connectivity", metadata: ["endpoint": "\(endpoint)"])
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Swift.Error>) in
+          let started = status.write { status in
+            guard status.continuation == nil else { return false }
+            status.continuation = continuation
+            status.state = .waiting
+            return true
+          }
+          guard started else {
+            continuation.resume(throwing: Error.invalid)
+            return
+          }
+          // A task cancelled before it got here already ran `onCancel`, when nothing was waiting yet.
+          guard !Task.isCancelled else {
+            finish(with: .failure(Error.cancelled))
+            return
+          }
+          queue.async { [self] in
+            startProbe()
           }
         }
+      } onCancel: {
+        cancel()
+      }
+      Logger.debug(.connectivity, "Connectivity reached", metadata: ["endpoint": "\(endpoint)"])
+    }
+
+    /// Ends the current `waitForConnectivity()` call with `Error.cancelled`.
+    public func cancel() {
+      Logger.debug(.connectivity, "Cancelled", metadata: ["endpoint": "\(endpoint)"])
+      finish(with: .failure(Error.cancelled))
+    }
+
+    // MARK: - Private
+
+    /// Opens a new probe connection, replacing the previous one. Runs on `queue`.
+    private func startProbe() {
+      let probe = NWConnection(to: endpoint, using: parameters)
+      let generation: Int? = status.write { status in
+        guard status.continuation != nil else { return nil }
+        status.generation += 1
+        status.probe?.cancel()
+        status.probe = probe
+        status.retry = nil
+        return status.generation
+      }
+      guard let generation else { return }
+
+      probe.stateUpdateHandler = { [weak self] state in
+        self?.probeChanged(to: state, generation: generation)
+      }
+      probe.start(queue: queue)
+    }
+
+    /// Runs on `queue`.
+    private func probeChanged(to state: NWConnection.State, generation: Int) {
+      guard status.read({ $0.generation == generation && $0.continuation != nil }) else { return }
+      Logger.debug(.connectivity, "State changed", metadata: [
+        "endpoint": "\(endpoint)",
+        "state": "\(state)",
+      ])
+
+      switch state {
       case .ready:
-        self.stop(with: .success(()))
+        finish(with: .success(()))
+      case .waiting(let error), .failed(let error):
+        if case .tls = error {
+          finish(with: .failure(Error.tls))
+        } else if let delay = configuration.reconnectDelay {
+          scheduleRetry(after: delay, generation: generation)
+        } else {
+          finish(with: .failure(Error.failed))
+        }
       default:
         break
       }
     }
-    
-    // MARK: - Private
-    
-    /// Initiates the monitoring of the WebSocket connection using the configured parameters.
-    private func run() {
-      Logger.trace(.connectivity, "Start monitor", metadata: [
-        "endpoint": "\(endpoint)"
-      ])
-      guard self._state.write({ state in
-        guard state != .waiting else { return false }
-        state = .waiting
-        return true
-      }) else { return }
-      
-      self.delayTask.write { task in
-        task?.cancel()
-        task = nil
+
+    /// Probes again after `delay` nanoseconds, unless the wait ended or another probe started. Runs on `queue`.
+    private func scheduleRetry(after delay: UInt64, generation: Int) {
+      let retry = DispatchWorkItem { [weak self] in
+        guard let self, status.read({ $0.generation == generation && $0.continuation != nil }) else { return }
+        startProbe()
       }
-      
-      self.monitor.write {[weak self] monitor in
-        guard let self else { return }
-        monitor = NWConnection(to: self.endpoint, using: self.parameters)
-        monitor?.stateUpdateHandler = {[weak self] state in
-          guard let self else { return }
-          self.stateChanged(state)
-        }
+      let previous = status.write { status in
+        defer { status.retry = retry }
+        return status.retry
       }
-      
-      self.monitor.value?.start(queue: monitorQueue)
+      previous?.cancel()
+      queue.asyncAfter(deadline: .now() + .nanoseconds(Int(clamping: delay)), execute: retry)
     }
-    
-    /// Stops the connection attempt and monitoring, optionally resuming the waiting continuation with a result.
-    /// - Parameter result: An optional Result indicating the outcome of the connectivity attempt. Can be either `.success(())` to indicate a successful connection or `.failure(Error)` to indicate an error.
-    private func stop(with result: Result<Void, Error>?) {
-      Logger.trace(.connectivity, "Stop monitor", metadata: [
-        "endpoint": "\(endpoint)"
-      ])
-      self.delayTask.write { task in
-        task?.cancel()
-        task = nil
-      }
-      
-      self._state.write {[weak self] state in
+
+    /// Ends the wait with `result` and stops probing. Does nothing when no call is waiting.
+    private func finish(with result: Result<Void, any Swift.Error>) {
+      let (continuation, probe, retry) = status.write { status in
         defer {
-          state = .idle
+          status.continuation = nil
+          status.probe = nil
+          status.retry = nil
+          status.state = .idle
         }
-        self?.monitor.write { monitor in
-          monitor?.cancel()
-          monitor = nil
-        }
+        return (status.continuation, status.probe, status.retry)
       }
-      
-      if let result {
-        // Endpoint is reachable now
-        self.continuation.write { continuation in
-          continuation?.resume(with: result)
-          continuation = nil
-        }
-      }
-    }
-    
-    private func restartMonitor() {
-      Logger.trace(.connectivity, "Restart monitor", metadata: [
-        "endpoint": "\(endpoint)"
-      ])
-      guard self.continuation.value != nil else {
-        self.stop(with: nil)
-        return
-      }
-      self.delayTask.write { task in
-        task?.cancel()
-        task = nil
-      }
-      self.monitor.value?.restart()
+      retry?.cancel()
+      probe?.cancel()
+      continuation?.resume(with: result)
     }
   }
 }

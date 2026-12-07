@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  NetworkResponseMapper.swift
+//
 //
 //  Created by Mikhail Nikanorov on 9/7/22.
 //
