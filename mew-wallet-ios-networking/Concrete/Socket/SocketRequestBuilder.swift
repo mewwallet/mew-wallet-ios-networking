@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  SocketRequestBuilder.swift
+//
 //
 //  Created by Nail Galiaskarov on 9/22/22.
 //

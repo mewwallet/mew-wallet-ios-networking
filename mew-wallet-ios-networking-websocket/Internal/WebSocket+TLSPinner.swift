@@ -1,90 +1,92 @@
 //
-//  File.swift
-//  
+//  WebSocket+TLSPinner.swift
+//
 //
 //  Created by Mikhail Nikanorov on 3/5/24.
 //
 
 import Foundation
+import mew_wallet_ios_logger
 import Network
 import os
-import mew_wallet_ios_logger
 
 extension MW.WebSocket {
-  /// `TLSPinner` is an internal final class within the `WebSocket` extension, designed to facilitate TLS (Transport Layer Security) pinning for WebSocket connections.
+  /// Verifies the server certificate of a `.pinned` TLS connection.
   ///
-  /// This class aims to enhance security by verifying the server's SSL certificate against known certificates or public keys, preventing man-in-the-middle (MITM) attacks.
-  /// The class implements `Sendable` protocol to ensure thread-safety when used in concurrent Swift code.
-  internal final class TLSPinner: Sendable {
-    /// Initializes a new instance of `TLSPinner`.
-    ///
-    /// This initializer configures the TLS pinning for a WebSocket connection based on the provided parameters.
-    /// It extracts the domain from the endpoint if not explicitly provided and sets up a verification block
-    /// to validate the server's SSL certificate according to the specified policies.
-    ///
-    /// - Parameters:
-    ///   - domain: An optional `String` representing the domain name for which the TLS pinning will be applied. If `nil`, the domain is inferred from the `endpoint` parameter.
-    ///   - allowSelfSigned: A `Bool` indicating whether self-signed SSL certificates should be accepted. Setting this to `true` can be useful for development environments but is not recommended for production due to security concerns.
-    ///   - endpoint: An `NWEndpoint` specifying the network endpoint. This parameter is used to infer the domain name if it is not explicitly provided.
-    ///   - options: An `NWProtocolTLS.Options` object containing the TLS options for the connection. These options are used to configure the underlying security protocol.
-    ///   - queue: A `DispatchQueue` on which the verification block and callbacks will be executed. This allows for asynchronous execution and returns on a specified queue.
-    init(domain: String?, allowSelfSigned: Bool, endpoint: NWEndpoint, options: NWProtocolTLS.Options, queue: DispatchQueue) {
-      var domain = domain
-      // Extra domain if not set and possible
-      if domain == nil {
-        switch endpoint {
-        case .hostPort(let host, _):
-          guard case .name(let string, _) = host else { break }
-          domain = string
-        case .url(let url):
-          if #available(iOS 16.0, macOS 13.0, *) {
-            domain = url.host()
-          } else {
-            domain = url.host
+  /// The certificate is evaluated with the system SSL policy for the host: the `domain` of the configuration, or the
+  /// endpoint's host when it is `nil`. For an IP endpoint that host is the address, so the certificate must name the
+  /// IP address unless `domain` is set. Anything that fails, including an evaluation error, rejects the connection,
+  /// which then fails with `NWError.tls`.
+  ///
+  /// With `allowSelfSigned`, the server's leaf certificate is added as a trust anchor next to the system ones. That
+  /// accepts a self signed certificate, and also a leaf issued by a private CA, but every other rule of the SSL policy
+  /// still applies. A certificate passes only when it:
+  /// - names the host in its Subject Alternative Name (the Common Name is ignored),
+  /// - has an Extended Key Usage with `serverAuth`,
+  /// - is valid for at most 825 days, and is within its validity dates now,
+  /// - uses an RSA key of at least 2048 bits (or an ECDSA key) and a SHA-2 signature.
+  ///
+  /// A quick development certificate such as `openssl req -x509 -subj "/CN=localhost" -days 3650` fails three of these.
+  /// One that passes:
+  /// ```
+  /// openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 365 -subj "/CN=localhost" \
+  ///   -addext "subjectAltName=DNS:localhost" -addext "extendedKeyUsage=serverAuth"
+  /// ```
+  /// The strict checks do not stop a man in the middle, who can make a certificate that passes them, so
+  /// `allowSelfSigned` is for development only.
+  ///
+  /// Revocation is not checked, as with the system default. The configuration has no place for public key hashes, so
+  /// this checks the chain and the host name: it does not pin a specific key.
+  enum TLSPinner {
+    /// Trust evaluation can fetch missing intermediate certificates, so it runs here instead of on a connection queue.
+    private static let queue = DispatchQueue(label: "mew-wallet-ios-networking-websocket.tls", qos: .userInitiated)
+
+    static func install(on options: NWProtocolTLS.Options, domain: String?, allowSelfSigned: Bool, endpoint: NWEndpoint) {
+      let host = domain ?? Self.host(of: endpoint)
+
+      // The block captures plain values only, so it works for as long as the connection lives.
+      sec_protocol_options_set_verify_block(options.securityProtocolOptions, { _, secTrust, complete in
+        let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
+        SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString?))
+
+        if allowSelfSigned, let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first {
+          // The leaf becomes an extra anchor next to the system ones, so a self signed certificate can be trusted
+          // while the host and dates are still checked.
+          SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
+          SecTrustSetAnchorCertificatesOnly(trust, false)
+        }
+
+        let evaluated = SecTrustEvaluateAsyncWithError(trust, queue) { _, trusted, error in
+          if !trusted {
+            Logger.error(.tlsPinner, "Server certificate rejected", metadata: [
+              "host": "\(host ?? "unknown")",
+              "error": "\(error.map { "\($0)" } ?? "none")",
+            ])
           }
-        default:
-          break
+          complete(trusted)
         }
-      }
-      
-      // Sets a verification block on the security protocol options.
-      // This block is called to verify the trust and the SSL certificates received from the server.
-      sec_protocol_options_set_verify_block(options.securityProtocolOptions, {[weak self] sec_protocol_metadata, sec_trust, sec_protocol_verify_complete in
-        guard let self else {
-          sec_protocol_verify_complete(true)
-          return
-        }
-        if allowSelfSigned {
-          sec_protocol_verify_complete(true)
-          return
-        }
-        
-        // Copy the server's trust object and set SSL policies for evaluation.
-        let trust = sec_trust_copy_ref(sec_trust).takeRetainedValue()
-        SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, domain as NSString?))
-        
-        // Evaluate the server's trust and complete the verification accordingly.
-        do {
-          let result = try self.trust(trust)
-          sec_protocol_verify_complete(result)
-        } catch {
-          Logger.error(.tlsPinner, "\(error)")
-          sec_protocol_verify_complete(false)
+        if evaluated != errSecSuccess {
+          Logger.error(.tlsPinner, "Server certificate evaluation failed to start", metadata: ["status": "\(evaluated)"])
+          complete(false)
         }
       }, queue)
     }
-    
-    /// Private method to evaluate the trustworthiness of the server's SSL certificate. This method is called as part of the TLS pinning verification process.
-    /// - Parameter trust: A `SecTrust` object representing the server's SSL certificate to be evaluated.
-    /// - Returns: A `Bool` indicating whether the SSL certificate is trusted. Returns `true` if the certificate is trusted, otherwise returns `false`.
-    /// - Throws: If there is an error evaluating the SSL certificate, an error of type `CFError` is thrown.
-    private func trust(_ trust: SecTrust) throws -> Bool {
-      var error: CFError?
-      let result = SecTrustEvaluateWithError(trust, &error)
-      if let error {
-        throw error
+
+    /// The host name to check the certificate against, or `nil` when the endpoint has none.
+    private static func host(of endpoint: NWEndpoint) -> String? {
+      switch endpoint {
+      case .hostPort(let host, _):
+        switch host {
+        case .name(let name, _):  return name
+        case .ipv4(let address):  return "\(address)"
+        case .ipv6(let address):  return "\(address)"
+        @unknown default:         return nil
+        }
+      case .url(let url):
+        return url.host()
+      default:
+        return nil
       }
-      return result
     }
   }
 }

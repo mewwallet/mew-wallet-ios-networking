@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  Headers+ContentType.swift
+//
 //
 //  Created by Mikhail Nikanorov on 3/9/24.
 //

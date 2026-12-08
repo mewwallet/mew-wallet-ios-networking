@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  Logger+WebSocket.swift
+//
 //
 //  Created by Mikhail Nikanorov on 2/29/24.
 //

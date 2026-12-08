@@ -1,10 +1,12 @@
+import Foundation
+import mew_wallet_ios_logger
+import mew_wallet_ios_networking_test_support
+import os
+import Testing
 @testable import mew_wallet_ios_networking_websocket
 
-import os
-import Foundation
-import Testing
-import mew_wallet_ios_logger
-
+/// Uses ports 8185 to 8192. "WebSocket tests" runs mock servers on 8085 to 8091 in parallel with this
+/// suite, so sharing those ports made the tests that expect a closed port connect to a server instead.
 @Suite("WebSocket.Connectivity tests")
 struct ConnectivityTests {
   enum Configuration {
@@ -14,7 +16,7 @@ struct ConnectivityTests {
     case tlsAutoPinnedShortDelay
     case tlsUnpinnedShortDelay
     case tlsBadPinnedShortDelay
-    
+
     var configuration: MW.WebSocket.Configuration {
       switch self {
       case .singleCheck:                return MW.WebSocket.Configuration(tls: .disabled, reconnectDelay: nil, autoReplyPing: true, pingInterval: 10)
@@ -26,26 +28,26 @@ struct ConnectivityTests {
       }
     }
   }
-  
+
   init() {
 //    Logger.System.connectivity.level(.trace)
   }
-  
-  @Test("Initial state", .tags(.general), arguments: [Configuration.singleCheck], [(URL(string: "ws://localhost:8085")!, UInt16(8085))])
-  func initialState(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
+
+  @Test("Initial state", .tags(.general), arguments: [Configuration.singleCheck], [(URL(string: "ws://localhost:8185")!, UInt16(8185))])
+  func initialState(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) throws {
     let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
     #expect(connectivity.state == .idle)
   }
-  
-  @Test("Throws failed after single check", .tags(.general), arguments: [Configuration.singleCheck], [(URL(string: "ws://localhost:8086")!, UInt16(8086))])
+
+  @Test("Throws failed after single check", .tags(.general), arguments: [Configuration.singleCheck], [(URL(string: "ws://localhost:8186")!, UInt16(8186))])
   func throwsFailedAfterSingleCheck(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
     let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
     #expect(connectivity.state == .idle)
     await #expect(throws: MW.WebSocket.Connectivity.Error.failed) { try await connectivity.waitForConnectivity() }
     #expect(connectivity.state == .idle)
   }
-  
-  @Test("Throws cancelled", .tags(.general), arguments: [Configuration.infiniteDelay], [(URL(string: "ws://localhost:8087")!, UInt16(8087))])
+
+  @Test("Throws cancelled", .tags(.general), arguments: [Configuration.infiniteDelay], [(URL(string: "ws://localhost:8187")!, UInt16(8187))])
   func throwsCancelled(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
     let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
     await withThrowingTaskGroup(of: Void.self) { group in
@@ -53,18 +55,18 @@ struct ConnectivityTests {
         await #expect(throws: MW.WebSocket.Connectivity.Error.cancelled) { try await connectivity.waitForConnectivity() }
         #expect(connectivity.state == .idle)
       }
-      
+
       group.addTask {
         try await Task.sleep(nanoseconds: 1_000_000_000)
         connectivity.cancel()
       }
     }
   }
-  
-  @Test("Throws invalid", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8088")!, UInt16(8088))])
+
+  @Test("Throws invalid", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8188")!, UInt16(8188))])
   func throwsInvalidOnDoubleWait(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
     let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
-    
+
     await withThrowingTaskGroup(of: Void.self) { group in
       group.addTask {
         #expect(connectivity.state == .idle)
@@ -80,12 +82,12 @@ struct ConnectivityTests {
       }
     }
   }
-  
-  @Test("Succeed connectivity after fail and retry", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8089")!, UInt16(8089))])
+
+  @Test("Succeed connectivity after fail and retry", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8189")!, UInt16(8189))])
   func succeedConnectivityAfterFailAndRetry(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
     let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
     let server: MockWebSocketServer = try await MockWebSocketServer(port: endpoint.port)
-    
+
     await withThrowingTaskGroup(of: Void.self) { group in
       group.addTask {
         await #expect(throws: Never.self) { try await connectivity.waitForConnectivity() }
@@ -100,12 +102,12 @@ struct ConnectivityTests {
       }
     }
   }
-  
-  @Test("Succeed connectivity", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8090")!, UInt16(8090))])
+
+  @Test("Succeed connectivity", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8190")!, UInt16(8190))])
   func succeedConnectivity(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
     let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
     let server: MockWebSocketServer = try await MockWebSocketServer(port: endpoint.port)
-    
+
     await withThrowingTaskGroup(of: Void.self) { group in
       group.addTask {
         try await Task.sleep(nanoseconds: 1_000_000_000) // wait 3 seconds
@@ -120,11 +122,11 @@ struct ConnectivityTests {
       }
     }
   }
-  
-  @Test("Cancel after restart", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8091")!, UInt16(8091))])
+
+  @Test("Cancel after restart", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8191")!, UInt16(8191))])
   func cancelAfterRestart(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
     let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
-    
+
     await withThrowingTaskGroup(of: Void.self) { group in
       group.addTask {
         await #expect(throws: MW.WebSocket.Connectivity.Error.cancelled) { try await connectivity.waitForConnectivity() }
@@ -141,12 +143,12 @@ struct ConnectivityTests {
       }
     }
   }
-  
-  @Test("Succeed connectivity after server restart", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8092")!, UInt16(8092))])
+
+  @Test("Succeed connectivity after server restart", .tags(.general), arguments: [Configuration.shortDelay], [(URL(string: "ws://localhost:8192")!, UInt16(8192))])
   func succeedConnectivityAfterServerRestart(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
     let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
     let server: MockWebSocketServer = try await MockWebSocketServer(port: endpoint.port)
-    
+
     await withThrowingTaskGroup(of: Void.self) { group in
       group.addTask {
         await #expect(throws: Never.self) { try await connectivity.waitForConnectivity() }
@@ -169,24 +171,26 @@ struct ConnectivityTests {
       }
     }
   }
-  
-  @Test("TLS", .tags(.general), .tags(.tls), arguments: [Configuration.shortDelay, .tlsAutoPinnedShortDelay, .tlsUnpinnedShortDelay, .tlsBadPinnedShortDelay], [(URL(string: "wss://echo.websocket.org")!, UInt16(0))])
+
+  @Test("TLS", .externalService, .tags(.general), .tags(.tls), arguments: [Configuration.shortDelay, .tlsAutoPinnedShortDelay, .tlsUnpinnedShortDelay, .tlsBadPinnedShortDelay], [(URL(string: "wss://echo.websocket.org")!, UInt16(0))])
   func tls(configuration: Configuration, _ endpoint: (url: URL, port: UInt16)) async throws {
-    let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
-    
-    switch configuration.configuration.tls {
-    case .disabled:
-      await #expect(throws: Never.self) { try await connectivity.waitForConnectivity() }
-    case .unpinned:
-      await #expect(throws: Never.self) { try await connectivity.waitForConnectivity() }
-    case .pinned(let domain, _):
-      if domain == "websocket2.org" {
-        await #expect(throws: MW.WebSocket.Connectivity.Error.tls) { try await connectivity.waitForConnectivity() }
-      } else {
+    try await withTimeout {
+      let connectivity = try MW.WebSocket.Connectivity(url: endpoint.url, configuration: configuration.configuration)
+
+      switch configuration.configuration.tls {
+      case .disabled:
         await #expect(throws: Never.self) { try await connectivity.waitForConnectivity() }
+      case .unpinned:
+        await #expect(throws: Never.self) { try await connectivity.waitForConnectivity() }
+      case .pinned(let domain, _):
+        if domain == "websocket2.org" {
+          await #expect(throws: MW.WebSocket.Connectivity.Error.tls) { try await connectivity.waitForConnectivity() }
+        } else {
+          await #expect(throws: Never.self) { try await connectivity.waitForConnectivity() }
+        }
       }
+
+      #expect(connectivity.state == .idle)
     }
-    
-    #expect(connectivity.state == .idle)
   }
 }

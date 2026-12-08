@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  Headers+Keys.swift
+//
 //
 //  Created by Mikhail Nikanorov on 3/9/24.
 //
@@ -14,7 +14,7 @@ extension Headers {
     case userAgent
     case origin
     case custom(String)
-    
+
     public var rawValue: String {
       switch self {
       case .contentType:          return "Content-Type"

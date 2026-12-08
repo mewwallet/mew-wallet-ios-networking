@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  NetworkResponse.swift
+//
 //
 //  Created by Mikhail Nikanorov on 9/6/22.
 //
@@ -20,7 +20,7 @@ public enum NetworkResponseCode: Sendable, Equatable {
   case upgradeRequired        // 426
   case aws_tooManyRequests    // 429
   case unknown(Int)
-  
+
   init?(rawValue: Int) {
     switch rawValue {
     case 200:   self = .success
@@ -37,7 +37,7 @@ public enum NetworkResponseCode: Sendable, Equatable {
     default:    self = .unknown(rawValue)
     }
   }
-  
+
   public var code: Int {
     switch self {
     case .success:              return 200
@@ -54,9 +54,9 @@ public enum NetworkResponseCode: Sendable, Equatable {
     case .unknown(let code):    return code
     }
   }
-  
+
   public var isSuccess: Bool {
-    return (200..<300).contains(self.code) // 2xx codes
+    return (200 ..< 300).contains(code) // 2xx codes
   }
 }
 
@@ -64,7 +64,7 @@ public protocol NetworkResponse: Sendable {
   var response: HTTPURLResponse? { get }
   var data: (any Sendable)? { get }
   var statusCode: NetworkResponseCode { get }
-  
+
   init(_ response: HTTPURLResponse?, data: (any Sendable)?, statusCode: Int)
   init(_ response: HTTPURLResponse?, data: (any Sendable)?, statusCode: NetworkResponseCode)
 }

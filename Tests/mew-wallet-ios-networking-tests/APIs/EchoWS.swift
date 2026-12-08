@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  EchoWS.swift
+//
 //
 //  Created by Mikhail Nikanorov on 3/6/24.
 //
@@ -10,18 +10,18 @@ import mew_wallet_ios_networking
 
 enum EchoWS: APINetworkPath {
   var isSocket: Bool { true }
-  
+
   case request
   case subRequest
-  
+
   var path: String {
     return ""
   }
-  
+
   var query: [URLQueryItem]? {
     return nil
   }
-  
+
   func body<API>(_ configuration: NetworkProvider<API>.Configuration) throws -> Data? {
     switch self {
     case .request:
@@ -30,7 +30,7 @@ enum EchoWS: APINetworkPath {
       return Data()
     }
   }
-  
+
   var mapper: NetworkResponseMapper? {
     switch self {
     case .request:
@@ -39,49 +39,49 @@ enum EchoWS: APINetworkPath {
       return JSONMapper<EchoBody, Never>()
     }
   }
-  
+
   private var subscription: Bool {
     return self == .subRequest
   }
-  
+
   private var publisherId: String? {
     switch self {
     case .subRequest: return "SUB"
     default:          return nil
     }
   }
-  
-  func task<API, R>(_ configuration: NetworkProvider<API>.Configuration, socketClient: SocketNetworkClient, provider: any GenericNetworkProvider) throws -> mew_wallet_ios_networking.APITask<R> where API : APINetworkPath {
-    var request = SocketRequestModel(
+
+  func task<API: APINetworkPath, R>(_ configuration: NetworkProvider<API>.Configuration, socketClient: SocketNetworkClient, provider: any GenericNetworkProvider) throws -> mew_wallet_ios_networking.APITask<R> {
+    var request = try SocketRequestModel(
       subscription: subscription,
-      body: try self.body(configuration)
+      body: body(configuration)
     )
-    
+
     request.publisherId = publisherId
-    
+
     var config = NetworkRequestConfig(
       request: .socket(request),
       client: socketClient
     )
 
     // Mapping
-    if let mapper = mapper {
+    if let mapper {
       config = config.mapping(.custom(mapper))
     }
 
-    return APITask<R>(path: self, provider: provider) {[config = config] in
+    return APITask<R>(path: self, provider: provider) { [config = config] in
       try await NetworkTask.run(config: config)
     }
   }
-  
-  func task<API, R>(_ configuration: NetworkProvider<API>.Configuration, provider: any GenericNetworkProvider) throws -> APITask<R> where API : APINetworkPath {
+
+  func task<API: APINetworkPath, R>(_ configuration: NetworkProvider<API>.Configuration, provider: any GenericNetworkProvider) throws -> APITask<R> {
     throw APINetworkPathError.notImplemented
   }
-  
-  func taskDrySubscriptionResult<R>(from subscriptionId: String?, provider: any GenericNetworkProvider) throws -> APITask<R> where R : Sendable {
+
+  func taskDrySubscriptionResult<R: Sendable>(from subscriptionId: String?, provider: any GenericNetworkProvider) throws -> APITask<R> {
     throw APINetworkPathError.notImplemented
   }
-  
+
   func taskSubscriptionId<R>(result: R) throws -> String? {
     throw APINetworkPathError.notImplemented
   }
